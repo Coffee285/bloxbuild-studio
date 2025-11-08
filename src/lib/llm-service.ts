@@ -324,6 +324,8 @@ Return JSON with:
 
   private async callOllama(prompt: string, jsonMode: boolean): Promise<string> {
     try {
+      console.log('[LLM] Calling Ollama with model:', this.config.ollamaModel)
+      
       const response = await fetch(`${this.config.ollamaUrl}/api/generate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -340,18 +342,84 @@ Return JSON with:
       }
 
       const data = await response.json()
-      return data.response
+      
+      if (!data.response) {
+        throw new Error('Ollama returned no response')
+      }
+      
+      console.log('[LLM] Ollama response length:', data.response.length)
+      
+      const cleaned = this.cleanLLMResponse(data.response)
+      
+      if (jsonMode) {
+        try {
+          JSON.parse(cleaned)
+        } catch (e) {
+          console.error('[LLM] Invalid JSON from Ollama:', cleaned.substring(0, 500))
+          throw new Error(`Ollama returned invalid JSON: ${(e as Error).message}`)
+        }
+      }
+      
+      return cleaned
     } catch (error) {
-      throw new Error(`Ollama unavailable: ${error}`)
+      if (error instanceof TypeError && error.message.includes('fetch')) {
+        throw new Error('Cannot connect to Ollama. Make sure Ollama is running at ' + this.config.ollamaUrl)
+      }
+      throw new Error(`Ollama error: ${(error as Error).message}`)
     }
   }
 
   private async callOpenAI(prompt: string, jsonMode: boolean): Promise<string> {
-    return window.spark.llm(prompt, this.config.openaiModel as any, jsonMode)
+    try {
+      console.log('[LLM] Calling OpenAI with model:', this.config.openaiModel)
+      
+      const response = await window.spark.llm(prompt, this.config.openaiModel as any, jsonMode)
+      
+      if (!response || response.trim().length === 0) {
+        throw new Error('OpenAI returned an empty response')
+      }
+      
+      console.log('[LLM] OpenAI response length:', response.length)
+      
+      const cleaned = this.cleanLLMResponse(response)
+      
+      if (jsonMode) {
+        try {
+          JSON.parse(cleaned)
+        } catch (e) {
+          console.error('[LLM] Invalid JSON from OpenAI:', cleaned.substring(0, 500))
+          throw new Error(`OpenAI returned invalid JSON: ${(e as Error).message}`)
+        }
+      }
+      
+      return cleaned
+    } catch (error) {
+      if (error instanceof Error) {
+        if (error.message.includes('API key') || error.message.includes('authentication') || error.message.includes('unauthorized')) {
+          throw new Error('OpenAI API key is invalid or missing. Please set OPENAI_API_KEY environment variable.')
+        }
+        throw error
+      }
+      throw new Error(`OpenAI error: ${error}`)
+    }
+  }
+
+  private cleanLLMResponse(response: string): string {
+    let cleaned = response.trim()
+    
+    if (cleaned.startsWith('```json')) {
+      cleaned = cleaned.replace(/^```json\s*/i, '').replace(/```\s*$/, '')
+    } else if (cleaned.startsWith('```')) {
+      cleaned = cleaned.replace(/^```\s*/, '').replace(/```\s*$/, '')
+    }
+    
+    cleaned = cleaned.trim()
+    
+    return cleaned
   }
 
   async getOpenAIModels(): Promise<string[]> {
-    return ['gpt-4o', 'gpt-4o-mini', 'o1', 'o1-mini']
+    return ['gpt-4o', 'gpt-4o-mini', 'o1', 'o1-mini', 'o1-preview']
   }
 
   async detectOllama(): Promise<boolean> {

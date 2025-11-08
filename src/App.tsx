@@ -11,6 +11,7 @@ import { Slider } from '@/components/ui/slider'
 import { Textarea } from '@/components/ui/textarea'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Toaster } from '@/components/ui/sonner'
 import { Lightning, Lightbulb, Play, Package, PlugsConnected, Sparkle, WarningCircle, Info } from '@phosphor-icons/react'
 import { toast } from 'sonner'
@@ -79,9 +80,10 @@ function App() {
   const [currentProject, setCurrentProject] = useState<Project | null>(null)
   const [ollamaDetected, setOllamaDetected] = useState<boolean | null>(null)
   const [availableModels, setAvailableModels] = useState<string[]>([])
-  const [availableOpenAIModels, setAvailableOpenAIModels] = useState<string[]>(['gpt-4o', 'gpt-4o-mini', 'o1', 'o1-mini'])
+  const [availableOpenAIModels, setAvailableOpenAIModels] = useState<string[]>(['gpt-4o', 'gpt-4o-mini', 'o1', 'o1-mini', 'o1-preview'])
   const [settingsChanged, setSettingsChanged] = useState(false)
   const [tempLLMConfig, setTempLLMConfig] = useState<LLMConfig | null>(null)
+  const [testingConnection, setTestingConnection] = useState(false)
 
   const themes: Theme[] = ['neon', 'nature', 'space', 'candy', 'medieval', 'cyberpunk', 'ocean', 'desert']
   const difficulties: Difficulty[] = ['very-easy', 'easy', 'medium', 'hard', 'extreme']
@@ -156,14 +158,18 @@ function App() {
   const saveSettings = () => {
     if (!tempLLMConfig) return
     
-    if (tempLLMConfig.provider === 'openai' && !tempLLMConfig.openaiKey) {
-      toast.error('Please enter your OpenAI API key')
-      return
-    }
+    console.log('[Settings] Saving configuration:', {
+      provider: tempLLMConfig.provider,
+      ollamaUrl: tempLLMConfig.ollamaUrl,
+      ollamaModel: tempLLMConfig.ollamaModel,
+      openaiModel: tempLLMConfig.openaiModel,
+      hasOpenaiKey: !!tempLLMConfig.openaiKey
+    })
     
     setLLMConfig(tempLLMConfig)
     setSettingsChanged(false)
     toast.success('Settings saved successfully!')
+    console.log('[Settings] Configuration saved to KV storage')
     
     if (tempLLMConfig.provider === 'ollama') {
       checkOllama()
@@ -173,6 +179,37 @@ function App() {
   const updateTempConfig = (updates: Partial<LLMConfig>) => {
     setTempLLMConfig(prev => ({ ...(prev || llmConfig!), ...updates }))
     setSettingsChanged(true)
+  }
+
+  const testConnection = async () => {
+    if (!tempLLMConfig) return
+    
+    setTestingConnection(true)
+    toast.loading('Testing LLM connection...', { id: 'test-connection' })
+    
+    try {
+      const service = new LLMService(tempLLMConfig)
+      
+      console.log('[Settings] Testing connection:', {
+        provider: tempLLMConfig.provider,
+        model: tempLLMConfig.provider === 'openai' ? tempLLMConfig.openaiModel : tempLLMConfig.ollamaModel
+      })
+      
+      const testPrompt = 'Reply with exactly: "Connection successful"'
+      const response = await service.generateConceptPitches('obby', false, 5, '')
+      
+      if (response && response.length > 0) {
+        console.log('[Settings] Connection test successful')
+        toast.success('Connection successful! LLM is working correctly.', { id: 'test-connection' })
+      } else {
+        throw new Error('No response from LLM')
+      }
+    } catch (error) {
+      console.error('[Settings] Connection test failed:', error)
+      toast.error(`Connection failed: ${(error as Error).message}`, { id: 'test-connection' })
+    } finally {
+      setTestingConnection(false)
+    }
   }
 
   const generatePitches = async (surpriseMe: boolean = false) => {
@@ -186,13 +223,19 @@ function App() {
       return
     }
 
-    if (llmConfig.provider === 'openai' && !llmConfig.openaiKey) {
-      toast.error('Please enter your OpenAI API key in Settings')
-      return
-    }
-
     setLoadingPitches(true)
+    toast.loading('Generating concept pitches...', { id: 'generate-pitches' })
+    
     try {
+      console.log('[Idea Lab] Starting pitch generation:', { 
+        genre: selectedGenre, 
+        provider: llmConfig.provider,
+        model: llmConfig.provider === 'openai' ? llmConfig.openaiModel : llmConfig.ollamaModel,
+        surpriseMe,
+        noveltyBias,
+        userIdea: userGameIdea.substring(0, 50)
+      })
+      
       const service = new LLMService(llmConfig)
       const pitches = await service.generateConceptPitches(
         selectedGenre, 
@@ -200,11 +243,14 @@ function App() {
         noveltyBias,
         userGameIdea
       )
+      
+      console.log('[Idea Lab] Successfully generated pitches:', pitches.length)
+      
       setConceptPitches(pitches)
-      toast.success(`Generated ${pitches.length} concept pitches!`)
+      toast.success(`Generated ${pitches.length} concept pitches!`, { id: 'generate-pitches' })
     } catch (error) {
-      toast.error('Failed to generate pitches: ' + (error as Error).message)
-      console.error(error)
+      console.error('[Idea Lab] Pitch generation error:', error)
+      toast.error(`Failed to generate pitches: ${(error as Error).message}`, { id: 'generate-pitches' })
     } finally {
       setLoadingPitches(false)
     }
@@ -221,10 +267,12 @@ function App() {
       return
     }
 
-    if (llmConfig.provider === 'openai' && !llmConfig.openaiKey) {
-      toast.error('Please enter your OpenAI API key in Settings')
-      return
-    }
+    console.log('[Build] Starting build process:', {
+      genre: selectedGenre,
+      provider: llmConfig.provider,
+      model: llmConfig.provider === 'openai' ? llmConfig.openaiModel : llmConfig.ollamaModel,
+      hasSelectedPitch: !!selectedPitch
+    })
 
     setBuilding(true)
     setBuildProgress({
@@ -257,10 +305,12 @@ function App() {
 
       setBuildProgress(prev => ({ ...prev, progress: 25 }))
       
+      console.log('[Build] Generating GDD...')
       toast.info('Generating Game Design Document...')
       const { gdd, jsonSpec } = await service.generateGDD(gameSpec, themeForGDD || undefined)
       gameSpec.gdd = gdd
       gameSpec.jsonSpec = jsonSpec
+      console.log('[Build] GDD generated successfully')
 
       setBuildProgress({
         planner: 'success',
@@ -272,8 +322,10 @@ function App() {
         errors: []
       })
 
+      console.log('[Build] Generating Luau code...')
       toast.info('Generating Luau code...')
       const code = await service.generateLuauCode(gameSpec)
+      console.log('[Build] Code generated:', Object.keys(code.modules).length, 'modules')
 
       setBuildProgress({
         planner: 'success',
@@ -285,14 +337,18 @@ function App() {
         errors: []
       })
 
+      console.log('[Build] Verifying code...')
       toast.info('Verifying generated code...')
       let passReport = await service.verifyGeneration(gameSpec, code)
+      console.log('[Build] Verification result:', passReport.passed ? 'PASSED' : 'FAILED')
 
       if (!passReport.passed) {
+        console.log('[Build] Applying fixes...')
         toast.warning('Verification failed, applying fixes...')
         const fixes = await service.suggestFixes(passReport, code)
         Object.assign(code.modules, fixes)
         passReport = await service.verifyGeneration(gameSpec, code)
+        console.log('[Build] Re-verification result:', passReport.passed ? 'PASSED' : 'FAILED')
       }
 
       setBuildProgress({
@@ -305,6 +361,7 @@ function App() {
         errors: []
       })
 
+      console.log('[Build] Packaging game...')
       toast.info('Packaging game files...')
       await new Promise(resolve => setTimeout(resolve, 1500))
 
@@ -338,17 +395,18 @@ function App() {
         errors: []
       })
 
+      console.log('[Build] Build completed successfully')
       toast.success('Build completed successfully!')
       setCurrentTab('export')
     } catch (error) {
       const errorMessage = (error as Error).message
+      console.error('[Build] Build failed:', error)
       setBuildProgress(prev => ({
         ...prev,
         [prev.currentStep]: 'error',
         errors: [...prev.errors, errorMessage]
       }))
       toast.error('Build failed: ' + errorMessage)
-      console.error('Build error:', error)
     } finally {
       setBuilding(false)
     }
@@ -387,14 +445,11 @@ function App() {
         )}
 
         {llmConfig?.provider === 'openai' && !llmConfig?.openaiKey && (
-          <Alert variant="destructive" className="mb-6">
-            <WarningCircle size={20} weight="duotone" />
-            <AlertTitle>OpenAI API Key Required</AlertTitle>
-            <AlertDescription className="flex items-center justify-between">
-              <span>Please configure your OpenAI API key in Settings to use this feature.</span>
-              <Button variant="outline" size="sm" onClick={() => setCurrentTab('settings')}>
-                Go to Settings
-              </Button>
+          <Alert className="mb-6">
+            <Info size={20} weight="duotone" />
+            <AlertTitle>OpenAI Configuration</AlertTitle>
+            <AlertDescription>
+              Make sure you have set the OPENAI_API_KEY environment variable to use OpenAI features.
             </AlertDescription>
           </Alert>
         )}
@@ -757,7 +812,40 @@ function App() {
                     </>
                   ) : (
                     <>
-                      {conceptPitches.length === 0 ? (
+                      {loadingPitches ? (
+                        <div className="space-y-4">
+                          <div className="flex items-center gap-2 text-muted-foreground mb-4">
+                            <Lightbulb size={20} weight="duotone" className="animate-pulse" />
+                            <span>Generating creative concepts...</span>
+                          </div>
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            {[...Array(6)].map((_, i) => (
+                              <Card key={i} className="p-6">
+                                <div className="space-y-4">
+                                  <div className="flex items-start gap-3">
+                                    <Skeleton className="h-12 w-12 rounded-lg" />
+                                    <div className="flex-1 space-y-2">
+                                      <Skeleton className="h-5 w-3/4" />
+                                      <Skeleton className="h-4 w-full" />
+                                      <Skeleton className="h-4 w-5/6" />
+                                    </div>
+                                  </div>
+                                  <div className="space-y-2">
+                                    <Skeleton className="h-3 w-full" />
+                                    <Skeleton className="h-3 w-full" />
+                                    <Skeleton className="h-3 w-4/5" />
+                                  </div>
+                                  <div className="flex gap-4 pt-2">
+                                    <Skeleton className="h-12 flex-1" />
+                                    <Skeleton className="h-12 flex-1" />
+                                    <Skeleton className="h-12 flex-1" />
+                                  </div>
+                                </div>
+                              </Card>
+                            ))}
+                          </div>
+                        </div>
+                      ) : conceptPitches.length === 0 ? (
                         <div className="space-y-4">
                           <div className="space-y-2">
                             <div className="flex items-center gap-2">
@@ -821,11 +909,11 @@ function App() {
                           )}
 
                           {llmConfig?.provider === 'openai' && !llmConfig.openaiKey && (
-                            <Alert variant="destructive">
-                              <WarningCircle size={20} weight="duotone" />
-                              <AlertTitle>OpenAI API Key Required</AlertTitle>
+                            <Alert>
+                              <Info size={20} weight="duotone" />
+                              <AlertTitle>OpenAI Configuration</AlertTitle>
                               <AlertDescription>
-                                Please enter your OpenAI API key in Settings.
+                                Make sure OPENAI_API_KEY environment variable is set to use OpenAI.
                               </AlertDescription>
                             </Alert>
                           )}
@@ -835,7 +923,7 @@ function App() {
                               size="lg"
                               className="flex-1"
                               onClick={() => generatePitches(false)}
-                              disabled={loadingPitches || (llmConfig?.provider === 'ollama' && !ollamaDetected) || (llmConfig?.provider === 'openai' && !llmConfig?.openaiKey)}
+                              disabled={loadingPitches || (llmConfig?.provider === 'ollama' && !ollamaDetected)}
                             >
                               <Lightbulb size={20} weight="duotone" className="mr-2" />
                               {loadingPitches ? 'Generating...' : 'Generate Concepts'}
@@ -844,7 +932,7 @@ function App() {
                               size="lg"
                               variant="outline"
                               onClick={() => generatePitches(true)}
-                              disabled={loadingPitches || (llmConfig?.provider === 'ollama' && !ollamaDetected) || (llmConfig?.provider === 'openai' && !llmConfig?.openaiKey)}
+                              disabled={loadingPitches || (llmConfig?.provider === 'ollama' && !ollamaDetected)}
                             >
                               <Sparkle size={20} weight="duotone" className="mr-2" />
                               Surprise Me!
@@ -1035,6 +1123,14 @@ function App() {
                   <Button
                     variant="outline"
                     size="sm"
+                    onClick={testConnection}
+                    disabled={!tempLLMConfig || testingConnection}
+                  >
+                    {testingConnection ? 'Testing...' : 'Test Connection'}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
                     onClick={refreshModels}
                     disabled={!tempLLMConfig}
                   >
@@ -1120,17 +1216,27 @@ function App() {
 
                 {tempLLMConfig?.provider === 'openai' && (
                   <>
+                    <Alert>
+                      <Info size={20} weight="duotone" />
+                      <AlertTitle>OpenAI Configuration</AlertTitle>
+                      <AlertDescription>
+                        To use OpenAI, you need to set your API key as an environment variable: <code className="font-mono text-xs bg-muted px-1 py-0.5 rounded">OPENAI_API_KEY</code>
+                        <br />
+                        The Spark runtime will automatically use this key for LLM calls.
+                      </AlertDescription>
+                    </Alert>
+
                     <div className="space-y-2">
-                      <Label htmlFor="openai-key">OpenAI API Key</Label>
+                      <Label htmlFor="openai-key">OpenAI API Key (Optional - for reference)</Label>
                       <Input
                         id="openai-key"
                         type="password"
                         value={tempLLMConfig?.openaiKey || ''}
                         onChange={(e) => updateTempConfig({ openaiKey: e.target.value })}
-                        placeholder="sk-..."
+                        placeholder="sk-... (stored locally only)"
                       />
                       <p className="text-xs text-muted-foreground">
-                        Your API key is stored locally and never sent to our servers
+                        This field is for your reference only. The actual API key must be set as an environment variable.
                       </p>
                     </div>
 
