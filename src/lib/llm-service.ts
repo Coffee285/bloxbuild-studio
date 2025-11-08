@@ -26,32 +26,68 @@ export class LLMService {
 
     const promptText = `You are a creative game designer specializing in Roblox games.
 
-Generate 10 innovative concept pitches for a ${genre} game.
+Generate exactly 10 innovative concept pitches for a ${genre} game.
 
 ${surpriseMe ? 'Be highly creative and propose unexpected mechanics and themes.' : 'Balance novelty with proven gameplay patterns.'}
 
 Novelty guidance (bias: ${noveltyBias}/10): ${noveltyGuidance}${userIdeaSection}
 
 For each concept, provide:
-- title: Catchy name
-- description: 2-3 sentence overview
-- mechanicTwist: Unique gameplay mechanic
-- styleDNA: Visual and audio aesthetic
-- progressionMotif: How players advance
-- noveltyScore: 0-10 (how unique)
-- feasibilityScore: 0-10 (how buildable)
-- approachabilityScore: 0-10 (how easy to learn)
-- rationale: Why this concept works
+- title: Catchy name (use proper escaping for quotes)
+- description: 2-3 sentence overview (use proper escaping for quotes)
+- mechanicTwist: Unique gameplay mechanic (use proper escaping for quotes)
+- styleDNA: Visual and audio aesthetic (use proper escaping for quotes)
+- progressionMotif: How players advance (use proper escaping for quotes)
+- noveltyScore: number 0-10 (how unique)
+- feasibilityScore: number 0-10 (how buildable)
+- approachabilityScore: number 0-10 (how easy to learn)
+- rationale: Why this concept works (use proper escaping for quotes)
 
-Return as JSON with a "pitches" array containing these concept objects.`
+IMPORTANT: Return ONLY valid JSON. Do not include any markdown formatting, code blocks, or extra text.
+Return as a JSON object with a single property "pitches" that is an array of exactly 10 concept objects.
+
+Example format:
+{
+  "pitches": [
+    {
+      "title": "Example Title",
+      "description": "Example description with proper escaping.",
+      "mechanicTwist": "Example mechanic",
+      "styleDNA": "Example style",
+      "progressionMotif": "Example progression",
+      "noveltyScore": 8,
+      "feasibilityScore": 7,
+      "approachabilityScore": 6,
+      "rationale": "Example rationale"
+    }
+  ]
+}`
 
     const response = await this.callLLM(promptText, true)
-    const data = JSON.parse(response)
     
-    return data.pitches.map((p: any, idx: number) => ({
-      id: `pitch-${Date.now()}-${idx}`,
-      ...p
-    }))
+    try {
+      const data = JSON.parse(response)
+      
+      if (!data.pitches || !Array.isArray(data.pitches)) {
+        throw new Error('Invalid response format: missing pitches array')
+      }
+      
+      return data.pitches.map((p: any, idx: number) => ({
+        id: `pitch-${Date.now()}-${idx}`,
+        title: p.title || 'Untitled',
+        description: p.description || '',
+        mechanicTwist: p.mechanicTwist || '',
+        styleDNA: p.styleDNA || '',
+        progressionMotif: p.progressionMotif || '',
+        noveltyScore: Number(p.noveltyScore) || 5,
+        feasibilityScore: Number(p.feasibilityScore) || 5,
+        approachabilityScore: Number(p.approachabilityScore) || 5,
+        rationale: p.rationale || ''
+      }))
+    } catch (error) {
+      console.error('Failed to parse LLM response:', response.substring(0, 500))
+      throw new Error(`Failed to parse concept pitches: ${(error as Error).message}`)
+    }
   }
 
   async generateGDD(spec: GameSpec, customTheme?: string): Promise<{ gdd: string; jsonSpec: any }> {
@@ -88,10 +124,17 @@ Also create a detailed JSON specification with:
 - difficultyTargets (TTK, pace, ramp)
 - contentSafety (flags and filters)
 
+IMPORTANT: Return ONLY valid JSON. Do not include markdown formatting or code blocks.
 Return as JSON with "gdd" (markdown string) and "jsonSpec" (object) properties.`
 
     const response = await this.callLLM(promptText, true)
-    return JSON.parse(response)
+    
+    try {
+      return JSON.parse(response)
+    } catch (error) {
+      console.error('Failed to parse GDD response:', response.substring(0, 500))
+      throw new Error(`Failed to parse GDD: ${(error as Error).message}`)
+    }
   }
 
   async generateLuauCode(spec: GameSpec): Promise<{ modules: Record<string, string>; rojoConfig: any }> {
@@ -124,12 +167,19 @@ Generate modules for:
 5. Shared utilities (replicated)
 6. Remote definitions (replicated)
 
+IMPORTANT: Return ONLY valid JSON. Do not include markdown formatting or code blocks.
 Return as JSON with:
 - "modules" object where keys are module paths like "ServerScriptService/GameController" and values are Luau code strings
 - "rojoConfig" object for Rojo project structure`
 
     const response = await this.callLLM(promptText, true)
-    return JSON.parse(response)
+    
+    try {
+      return JSON.parse(response)
+    } catch (error) {
+      console.error('Failed to parse Luau code response:', response.substring(0, 500))
+      throw new Error(`Failed to parse generated code: ${(error as Error).message}`)
+    }
   }
 
   async verifyGeneration(spec: GameSpec, code: any): Promise<PassReport> {
@@ -154,17 +204,24 @@ Check for:
 7. Accessibility features (if required)
 8. Age-appropriate content
 
+IMPORTANT: Return ONLY valid JSON. Do not include markdown formatting or code blocks.
 Return JSON with:
 - "passed" boolean
 - "checks" array with {name, passed, details} objects`
 
     const response = await this.callLLM(promptText, true)
-    const result = JSON.parse(response)
     
-    return {
-      ...result,
-      genre: spec.genre,
-      timestamp: Date.now()
+    try {
+      const result = JSON.parse(response)
+      
+      return {
+        ...result,
+        genre: spec.genre,
+        timestamp: Date.now()
+      }
+    } catch (error) {
+      console.error('Failed to parse verification response:', response.substring(0, 500))
+      throw new Error(`Failed to parse verification report: ${(error as Error).message}`)
     }
   }
 
@@ -179,11 +236,20 @@ ${JSON.stringify(failedChecks, null, 2)}
 Current code modules:
 ${JSON.stringify(code.modules, null, 2)}
 
-Generate fixes for the failed checks. Return JSON with "fixes" object where keys are module paths and values are corrected Luau code.`
+Generate fixes for the failed checks.
+
+IMPORTANT: Return ONLY valid JSON. Do not include markdown formatting or code blocks.
+Return JSON with "fixes" object where keys are module paths and values are corrected Luau code.`
 
     const response = await this.callLLM(promptText, true)
-    const result = JSON.parse(response)
-    return result.fixes
+    
+    try {
+      const result = JSON.parse(response)
+      return result.fixes || {}
+    } catch (error) {
+      console.error('Failed to parse fixes response:', response.substring(0, 500))
+      throw new Error(`Failed to parse suggested fixes: ${(error as Error).message}`)
+    }
   }
 
   async applyCustomChanges(request: string, currentSpec: GameSpec, currentCode: any): Promise<{ spec?: GameSpec; code?: any }> {
@@ -282,6 +348,10 @@ Return JSON with:
 
   private async callOpenAI(prompt: string, jsonMode: boolean): Promise<string> {
     return window.spark.llm(prompt, this.config.openaiModel as any, jsonMode)
+  }
+
+  async getOpenAIModels(): Promise<string[]> {
+    return ['gpt-4o', 'gpt-4o-mini', 'o1', 'o1-mini']
   }
 
   async detectOllama(): Promise<boolean> {

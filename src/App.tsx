@@ -79,6 +79,9 @@ function App() {
   const [currentProject, setCurrentProject] = useState<Project | null>(null)
   const [ollamaDetected, setOllamaDetected] = useState<boolean | null>(null)
   const [availableModels, setAvailableModels] = useState<string[]>([])
+  const [availableOpenAIModels, setAvailableOpenAIModels] = useState<string[]>(['gpt-4o', 'gpt-4o-mini', 'o1', 'o1-mini'])
+  const [settingsChanged, setSettingsChanged] = useState(false)
+  const [tempLLMConfig, setTempLLMConfig] = useState<LLMConfig | null>(null)
 
   const themes: Theme[] = ['neon', 'nature', 'space', 'candy', 'medieval', 'cyberpunk', 'ocean', 'desert']
   const difficulties: Difficulty[] = ['very-easy', 'easy', 'medium', 'hard', 'extreme']
@@ -101,9 +104,17 @@ function App() {
   }
 
   useEffect(() => {
-    if (llmConfig?.provider === 'ollama') {
-      checkOllama()
+    const loadModels = async () => {
+      if (llmConfig?.provider === 'ollama') {
+        await checkOllama()
+      } else if (llmConfig?.provider === 'openai') {
+        const service = new LLMService(llmConfig)
+        const models = await service.getOpenAIModels()
+        setAvailableOpenAIModels(models)
+      }
     }
+    loadModels()
+    setTempLLMConfig(llmConfig || null)
   }, [])
 
   const checkOllama = async () => {
@@ -121,6 +132,49 @@ function App() {
     }
   }
 
+  const refreshModels = async () => {
+    if (!tempLLMConfig) return
+    
+    if (tempLLMConfig.provider === 'ollama') {
+      const service = new LLMService(tempLLMConfig)
+      const detected = await service.detectOllama()
+      if (detected) {
+        const models = await service.getOllamaModels()
+        setAvailableModels(models)
+        toast.success(`Found ${models.length} Ollama models`)
+      } else {
+        toast.error('Cannot connect to Ollama')
+      }
+    } else if (tempLLMConfig.provider === 'openai') {
+      const service = new LLMService(tempLLMConfig)
+      const models = await service.getOpenAIModels()
+      setAvailableOpenAIModels(models)
+      toast.success(`Loaded ${models.length} OpenAI models`)
+    }
+  }
+
+  const saveSettings = () => {
+    if (!tempLLMConfig) return
+    
+    if (tempLLMConfig.provider === 'openai' && !tempLLMConfig.openaiKey) {
+      toast.error('Please enter your OpenAI API key')
+      return
+    }
+    
+    setLLMConfig(tempLLMConfig)
+    setSettingsChanged(false)
+    toast.success('Settings saved successfully!')
+    
+    if (tempLLMConfig.provider === 'ollama') {
+      checkOllama()
+    }
+  }
+
+  const updateTempConfig = (updates: Partial<LLMConfig>) => {
+    setTempLLMConfig(prev => ({ ...(prev || llmConfig!), ...updates }))
+    setSettingsChanged(true)
+  }
+
   const generatePitches = async (surpriseMe: boolean = false) => {
     if (!selectedGenre || !llmConfig) {
       toast.error('Please select a genre and configure LLM settings')
@@ -129,6 +183,11 @@ function App() {
 
     if (llmConfig.provider === 'ollama' && !ollamaDetected) {
       toast.error('Ollama not connected. Please check your settings.')
+      return
+    }
+
+    if (llmConfig.provider === 'openai' && !llmConfig.openaiKey) {
+      toast.error('Please enter your OpenAI API key in Settings')
       return
     }
 
@@ -162,6 +221,11 @@ function App() {
       return
     }
 
+    if (llmConfig.provider === 'openai' && !llmConfig.openaiKey) {
+      toast.error('Please enter your OpenAI API key in Settings')
+      return
+    }
+
     setBuilding(true)
     setBuildProgress({
       planner: 'active',
@@ -187,10 +251,14 @@ function App() {
         config: finalConfig
       }
 
+      const themeForGDD = selectedPitch 
+        ? `${selectedPitch.title}: ${selectedPitch.description}. Style: ${selectedPitch.styleDNA}. Mechanic: ${selectedPitch.mechanicTwist}. Progression: ${selectedPitch.progressionMotif}`
+        : customTheme
+
       setBuildProgress(prev => ({ ...prev, progress: 25 }))
       
       toast.info('Generating Game Design Document...')
-      const { gdd, jsonSpec } = await service.generateGDD(gameSpec, customTheme || undefined)
+      const { gdd, jsonSpec } = await service.generateGDD(gameSpec, themeForGDD || undefined)
       gameSpec.gdd = gdd
       gameSpec.jsonSpec = jsonSpec
 
@@ -311,6 +379,19 @@ function App() {
             <AlertTitle>LLM Not Connected</AlertTitle>
             <AlertDescription className="flex items-center justify-between">
               <span>Ollama is not running. Please start Ollama or configure OpenAI in Settings.</span>
+              <Button variant="outline" size="sm" onClick={() => setCurrentTab('settings')}>
+                Go to Settings
+              </Button>
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {llmConfig?.provider === 'openai' && !llmConfig?.openaiKey && (
+          <Alert variant="destructive" className="mb-6">
+            <WarningCircle size={20} weight="duotone" />
+            <AlertTitle>OpenAI API Key Required</AlertTitle>
+            <AlertDescription className="flex items-center justify-between">
+              <span>Please configure your OpenAI API key in Settings to use this feature.</span>
               <Button variant="outline" size="sm" onClick={() => setCurrentTab('settings')}>
                 Go to Settings
               </Button>
@@ -739,12 +820,22 @@ function App() {
                             </Alert>
                           )}
 
+                          {llmConfig?.provider === 'openai' && !llmConfig.openaiKey && (
+                            <Alert variant="destructive">
+                              <WarningCircle size={20} weight="duotone" />
+                              <AlertTitle>OpenAI API Key Required</AlertTitle>
+                              <AlertDescription>
+                                Please enter your OpenAI API key in Settings.
+                              </AlertDescription>
+                            </Alert>
+                          )}
+
                           <div className="flex gap-4">
                             <Button
                               size="lg"
                               className="flex-1"
                               onClick={() => generatePitches(false)}
-                              disabled={loadingPitches || (llmConfig?.provider === 'ollama' && !ollamaDetected)}
+                              disabled={loadingPitches || (llmConfig?.provider === 'ollama' && !ollamaDetected) || (llmConfig?.provider === 'openai' && !llmConfig?.openaiKey)}
                             >
                               <Lightbulb size={20} weight="duotone" className="mr-2" />
                               {loadingPitches ? 'Generating...' : 'Generate Concepts'}
@@ -753,7 +844,7 @@ function App() {
                               size="lg"
                               variant="outline"
                               onClick={() => generatePitches(true)}
-                              disabled={loadingPitches || (llmConfig?.provider === 'ollama' && !ollamaDetected)}
+                              disabled={loadingPitches || (llmConfig?.provider === 'ollama' && !ollamaDetected) || (llmConfig?.provider === 'openai' && !llmConfig?.openaiKey)}
                             >
                               <Sparkle size={20} weight="duotone" className="mr-2" />
                               Surprise Me!
@@ -800,10 +891,15 @@ function App() {
                   <div className="p-6 bg-accent/10 rounded-lg border border-accent">
                     <h3 className="font-semibold text-lg mb-2">{selectedPitch.title}</h3>
                     <p className="text-sm text-muted-foreground">{selectedPitch.description}</p>
+                    <div className="mt-4 space-y-2 text-sm">
+                      <div><span className="font-medium">Mechanic:</span> {selectedPitch.mechanicTwist}</div>
+                      <div><span className="font-medium">Style:</span> {selectedPitch.styleDNA}</div>
+                      <div><span className="font-medium">Progression:</span> {selectedPitch.progressionMotif}</div>
+                    </div>
                   </div>
 
                   <p className="text-muted-foreground">
-                    The LLM will now generate a complete Game Design Document and technical specification.
+                    Ready to build this concept? The system will generate a complete Game Design Document and then build the game.
                   </p>
 
                   <Button
@@ -811,10 +907,10 @@ function App() {
                     className="w-full"
                     onClick={() => {
                       setIdeaLabStep('elaborate')
-                      toast.success('GDD generated! Proceed to customization.')
+                      toast.success('Ready to build! Click the Build button to start.')
                     }}
                   >
-                    Generate GDD & Spec
+                    Continue
                   </Button>
                 </div>
               )}
@@ -933,14 +1029,33 @@ function App() {
 
           <TabsContent value="settings" className="space-y-6">
             <Card className="p-6">
-              <h2 className="text-2xl font-semibold mb-6">LLM Configuration</h2>
+              <div className="flex items-center justify-between mb-6">
+                <h2 className="text-2xl font-semibold">LLM Configuration</h2>
+                <div className="flex gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={refreshModels}
+                    disabled={!tempLLMConfig}
+                  >
+                    Refresh Models
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={saveSettings}
+                    disabled={!settingsChanged}
+                  >
+                    Save Settings
+                  </Button>
+                </div>
+              </div>
 
               <div className="space-y-6">
                 <div className="space-y-2">
                   <Label>Provider</Label>
                   <Select
-                    value={llmConfig?.provider}
-                    onValueChange={(v) => setLLMConfig(prev => ({ ...(prev || {}), provider: v as 'ollama' | 'openai' }) as LLMConfig)}
+                    value={tempLLMConfig?.provider}
+                    onValueChange={(v) => updateTempConfig({ provider: v as 'ollama' | 'openai' })}
                   >
                     <SelectTrigger>
                       <SelectValue />
@@ -952,14 +1067,14 @@ function App() {
                   </Select>
                 </div>
 
-                {llmConfig?.provider === 'ollama' && (
+                {tempLLMConfig?.provider === 'ollama' && (
                   <>
                     <div className="space-y-2">
                       <Label htmlFor="ollama-url">Ollama URL</Label>
                       <Input
                         id="ollama-url"
-                        value={llmConfig?.ollamaUrl || ''}
-                        onChange={(e) => setLLMConfig(prev => ({ ...(prev || {}), ollamaUrl: e.target.value }) as LLMConfig)}
+                        value={tempLLMConfig?.ollamaUrl || ''}
+                        onChange={(e) => updateTempConfig({ ollamaUrl: e.target.value })}
                         placeholder="http://localhost:11434"
                       />
                     </div>
@@ -968,8 +1083,8 @@ function App() {
                       <Label htmlFor="ollama-model">Ollama Model</Label>
                       {availableModels.length > 0 ? (
                         <Select
-                          value={llmConfig?.ollamaModel || ''}
-                          onValueChange={(v) => setLLMConfig(prev => ({ ...(prev || {}), ollamaModel: v }) as LLMConfig)}
+                          value={tempLLMConfig?.ollamaModel || ''}
+                          onValueChange={(v) => updateTempConfig({ ollamaModel: v })}
                         >
                           <SelectTrigger id="ollama-model">
                             <SelectValue placeholder="Select a model" />
@@ -983,8 +1098,8 @@ function App() {
                       ) : (
                         <Input
                           id="ollama-model"
-                          value={llmConfig?.ollamaModel || ''}
-                          onChange={(e) => setLLMConfig(prev => ({ ...(prev || {}), ollamaModel: e.target.value }) as LLMConfig)}
+                          value={tempLLMConfig?.ollamaModel || ''}
+                          onChange={(e) => updateTempConfig({ ollamaModel: e.target.value })}
                           placeholder="llama3.2"
                         />
                       )}
@@ -992,10 +1107,6 @@ function App() {
                         Recommended: llama3.2, llama3.1, mistral, qwen2.5
                       </p>
                     </div>
-
-                    <Button onClick={checkOllama} variant="outline">
-                      Test Ollama Connection
-                    </Button>
 
                     {ollamaDetected !== null && (
                       <Alert variant={ollamaDetected ? 'default' : 'destructive'}>
@@ -1007,33 +1118,40 @@ function App() {
                   </>
                 )}
 
-                {llmConfig?.provider === 'openai' && (
+                {tempLLMConfig?.provider === 'openai' && (
                   <>
                     <div className="space-y-2">
                       <Label htmlFor="openai-key">OpenAI API Key</Label>
                       <Input
                         id="openai-key"
                         type="password"
-                        value={llmConfig?.openaiKey || ''}
-                        onChange={(e) => setLLMConfig(prev => ({ ...(prev || {}), openaiKey: e.target.value }) as LLMConfig)}
+                        value={tempLLMConfig?.openaiKey || ''}
+                        onChange={(e) => updateTempConfig({ openaiKey: e.target.value })}
                         placeholder="sk-..."
                       />
+                      <p className="text-xs text-muted-foreground">
+                        Your API key is stored locally and never sent to our servers
+                      </p>
                     </div>
 
                     <div className="space-y-2">
                       <Label>OpenAI Model</Label>
                       <Select
-                        value={llmConfig?.openaiModel || 'gpt-4o'}
-                        onValueChange={(v) => setLLMConfig(prev => ({ ...(prev || {}), openaiModel: v }) as LLMConfig)}
+                        value={tempLLMConfig?.openaiModel || 'gpt-4o'}
+                        onValueChange={(v) => updateTempConfig({ openaiModel: v })}
                       >
                         <SelectTrigger>
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="gpt-4o">GPT-4o</SelectItem>
-                          <SelectItem value="gpt-4o-mini">GPT-4o Mini</SelectItem>
+                          {availableOpenAIModels.map(model => (
+                            <SelectItem key={model} value={model}>{model}</SelectItem>
+                          ))}
                         </SelectContent>
                       </Select>
+                      <p className="text-xs text-muted-foreground">
+                        gpt-4o recommended for best results. o1 models are slower but more capable.
+                      </p>
                     </div>
                   </>
                 )}
