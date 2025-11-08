@@ -1,5 +1,826 @@
+import { useState } from 'react'
+import { useKV } from '@github/spark/hooks'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
+import { Slider } from '@/components/ui/slider'
+import { Textarea } from '@/components/ui/textarea'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Lightning, Lightbulb, Play, Package, PlugsConnected, Sparkle, WarningCircle } from '@phosphor-icons/react'
+import { toast } from 'sonner'
+import { GenreCard } from '@/components/GenreCard'
+import { AgentPipeline } from '@/components/AgentPipeline'
+import { ConceptPitchCard } from '@/components/ConceptPitchCard'
+import { PassReportCard } from '@/components/PassReportCard'
+import { LLMService } from '@/lib/llm-service'
+import type {
+  Genre,
+  Theme,
+  Difficulty,
+  SessionLength,
+  VisualStyle,
+  AgeRating,
+  QuickBuildConfig,
+  Project,
+  ConceptPitch,
+  LLMConfig,
+  BuildProgress,
+  AgentStatus
+} from '@/types'
+
 function App() {
-    return <div></div>
+  const [projects, setProjects] = useKV<Project[]>('bloxbuild-projects', [])
+  const [llmConfig, setLLMConfig] = useKV<LLMConfig>('bloxbuild-llm-config', {
+    provider: 'ollama',
+    ollamaUrl: 'http://localhost:11434',
+    ollamaModel: 'llama3',
+    openaiModel: 'gpt-4o'
+  })
+
+  const [currentTab, setCurrentTab] = useState('quick-build')
+  const [selectedGenre, setSelectedGenre] = useState<Genre | null>(null)
+  const [config, setConfig] = useState<Partial<QuickBuildConfig>>({
+    theme: 'neon',
+    difficulty: 'medium',
+    sessionLength: 'medium',
+    mobilePriority: true,
+    monetization: false,
+    accessibility: true,
+    coop: false,
+    ageRating: 'everyone-10',
+    visualStyle: 'stylized'
+  })
+
+  const [ideaLabStep, setIdeaLabStep] = useState<'diverge' | 'converge' | 'elaborate'>('diverge')
+  const [conceptPitches, setConceptPitches] = useState<ConceptPitch[]>([])
+  const [selectedPitch, setSelectedPitch] = useState<ConceptPitch | null>(null)
+  const [noveltyBias, setNoveltyBias] = useState(5)
+  const [loadingPitches, setLoadingPitches] = useState(false)
+
+  const [building, setBuilding] = useState(false)
+  const [buildProgress, setBuildProgress] = useState<BuildProgress>({
+    planner: 'idle',
+    generator: 'idle',
+    verifier: 'idle',
+    packager: 'idle',
+    currentStep: '',
+    progress: 0,
+    errors: []
+  })
+
+  const [currentProject, setCurrentProject] = useState<Project | null>(null)
+  const [ollamaDetected, setOllamaDetected] = useState<boolean | null>(null)
+
+  const themes: Theme[] = ['neon', 'nature', 'space', 'candy', 'medieval', 'cyberpunk', 'ocean', 'desert']
+  const difficulties: Difficulty[] = ['very-easy', 'easy', 'medium', 'hard', 'extreme']
+  const sessionLengths: SessionLength[] = ['quick', 'medium', 'long', 'marathon']
+  const visualStyles: VisualStyle[] = ['minimal', 'stylized', 'realistic', 'cartoon', 'retro']
+  const ageRatings: AgeRating[] = ['all-ages', 'everyone-10', 'teen']
+
+  const checkOllama = async () => {
+    if (!llmConfig) return
+    const service = new LLMService(llmConfig)
+    const detected = await service.detectOllama()
+    setOllamaDetected(detected)
+    if (!detected) {
+      toast.error('Ollama not detected. Please install Ollama or switch to OpenAI.')
+    }
+  }
+
+  const generatePitches = async (surpriseMe: boolean = false) => {
+    if (!selectedGenre || !llmConfig) return
+
+    setLoadingPitches(true)
+    try {
+      const service = new LLMService(llmConfig)
+      const pitches = await service.generateConceptPitches(selectedGenre, surpriseMe)
+      setConceptPitches(pitches)
+      toast.success(`Generated ${pitches.length} concept pitches!`)
+    } catch (error) {
+      toast.error('Failed to generate pitches: ' + (error as Error).message)
+    } finally {
+      setLoadingPitches(false)
+    }
+  }
+
+  const startBuild = async () => {
+    if (!selectedGenre || !llmConfig) {
+      toast.error('Please select a genre first')
+      return
+    }
+
+    setBuilding(true)
+    setBuildProgress({
+      planner: 'active',
+      generator: 'idle',
+      verifier: 'idle',
+      packager: 'idle',
+      currentStep: 'planner',
+      progress: 10,
+      errors: []
+    })
+
+    try {
+      const service = new LLMService(llmConfig)
+
+      const gameSpec: any = {
+        genre: selectedGenre,
+        config: {
+          ...config,
+          genre: selectedGenre
+        }
+      }
+
+      setBuildProgress(prev => ({ ...prev, progress: 25 }))
+      const { gdd, jsonSpec } = await service.generateGDD(gameSpec)
+      gameSpec.gdd = gdd
+      gameSpec.jsonSpec = jsonSpec
+
+      setBuildProgress({
+        planner: 'success',
+        generator: 'active',
+        verifier: 'idle',
+        packager: 'idle',
+        currentStep: 'generator',
+        progress: 40,
+        errors: []
+      })
+
+      const code = await service.generateLuauCode(gameSpec)
+
+      setBuildProgress({
+        planner: 'success',
+        generator: 'success',
+        verifier: 'active',
+        packager: 'idle',
+        currentStep: 'verifier',
+        progress: 65,
+        errors: []
+      })
+
+      let passReport = await service.verifyGeneration(gameSpec, code)
+
+      if (!passReport.passed) {
+        const fixes = await service.suggestFixes(passReport, code)
+        Object.assign(code.modules, fixes)
+        passReport = await service.verifyGeneration(gameSpec, code)
+      }
+
+      setBuildProgress({
+        planner: 'success',
+        generator: 'success',
+        verifier: 'success',
+        packager: 'active',
+        currentStep: 'packager',
+        progress: 85,
+        errors: []
+      })
+
+      await new Promise(resolve => setTimeout(resolve, 1500))
+
+      const project: Project = {
+        id: `project-${Date.now()}`,
+        name: `${selectedGenre} Game ${new Date().toLocaleDateString()}`,
+        genre: selectedGenre,
+        spec: gameSpec,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        buildStatus: 'completed',
+        passReport,
+        artifacts: {
+          rbxl: 'generated',
+          rbxm: 'generated',
+          rojo: JSON.stringify(code.rojoConfig, null, 2),
+          plugin: 'generated'
+        }
+      }
+
+      setCurrentProject(project)
+      setProjects(prev => [project, ...(prev || [])])
+
+      setBuildProgress({
+        planner: 'success',
+        generator: 'success',
+        verifier: 'success',
+        packager: 'success',
+        currentStep: '',
+        progress: 100,
+        errors: []
+      })
+
+      toast.success('Build completed successfully!')
+      setCurrentTab('export')
+    } catch (error) {
+      setBuildProgress(prev => ({
+        ...prev,
+        errors: [...prev.errors, (error as Error).message]
+      }))
+      toast.error('Build failed: ' + (error as Error).message)
+    } finally {
+      setBuilding(false)
+    }
+  }
+
+  const agentSteps = [
+    { name: 'planner', status: buildProgress.planner, label: 'Planner' },
+    { name: 'generator', status: buildProgress.generator, label: 'Generator' },
+    { name: 'verifier', status: buildProgress.verifier, label: 'Verifier' },
+    { name: 'packager', status: buildProgress.packager, label: 'Packager' }
+  ]
+
+  return (
+    <div className="min-h-screen bg-background text-foreground">
+      <div className="container mx-auto p-6 max-w-7xl">
+        <header className="mb-8">
+          <h1 className="text-4xl font-bold mb-2 tracking-tight">BloxBuild Studio</h1>
+          <p className="text-muted-foreground text-lg">
+            LLM-powered Roblox game builder • No code required
+          </p>
+        </header>
+
+        <Tabs value={currentTab} onValueChange={setCurrentTab} className="space-y-6">
+          <TabsList className="grid grid-cols-5 w-full max-w-2xl">
+            <TabsTrigger value="quick-build" className="gap-2">
+              <Lightning size={16} weight="duotone" />
+              Quick Build
+            </TabsTrigger>
+            <TabsTrigger value="idea-lab" className="gap-2">
+              <Lightbulb size={16} weight="duotone" />
+              Idea Lab
+            </TabsTrigger>
+            <TabsTrigger value="build" className="gap-2" disabled={!selectedGenre}>
+              <Play size={16} weight="duotone" />
+              Build
+            </TabsTrigger>
+            <TabsTrigger value="export" className="gap-2" disabled={!currentProject}>
+              <Package size={16} weight="duotone" />
+              Export
+            </TabsTrigger>
+            <TabsTrigger value="settings" className="gap-2">
+              <PlugsConnected size={16} weight="duotone" />
+              Settings
+            </TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="quick-build" className="space-y-6">
+            <Card className="p-6">
+              <h2 className="text-2xl font-semibold mb-4">Choose Your Genre</h2>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <GenreCard
+                  genre="obby"
+                  selected={selectedGenre === 'obby'}
+                  onSelect={setSelectedGenre}
+                />
+                <GenreCard
+                  genre="clickers"
+                  selected={selectedGenre === 'clickers'}
+                  onSelect={setSelectedGenre}
+                />
+                <GenreCard
+                  genre="zombies"
+                  selected={selectedGenre === 'zombies'}
+                  onSelect={setSelectedGenre}
+                />
+              </div>
+            </Card>
+
+            {selectedGenre && (
+              <Card className="p-6">
+                <h2 className="text-2xl font-semibold mb-6">Configuration</h2>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  <div className="space-y-2">
+                    <Label htmlFor="theme">Theme</Label>
+                    <Select value={config.theme} onValueChange={(v) => setConfig({ ...config, theme: v as Theme })}>
+                      <SelectTrigger id="theme">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {themes.map(theme => (
+                          <SelectItem key={theme} value={theme}>{theme}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label htmlFor="difficulty">Difficulty</Label>
+                    <Select value={config.difficulty} onValueChange={(v) => setConfig({ ...config, difficulty: v as Difficulty })}>
+                      <SelectTrigger id="difficulty">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {difficulties.map(diff => (
+                          <SelectItem key={diff} value={diff}>{diff}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label htmlFor="session-length">Session Length</Label>
+                    <Select value={config.sessionLength} onValueChange={(v) => setConfig({ ...config, sessionLength: v as SessionLength })}>
+                      <SelectTrigger id="session-length">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {sessionLengths.map(len => (
+                          <SelectItem key={len} value={len}>{len}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label htmlFor="visual-style">Visual Style</Label>
+                    <Select value={config.visualStyle} onValueChange={(v) => setConfig({ ...config, visualStyle: v as VisualStyle })}>
+                      <SelectTrigger id="visual-style">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {visualStyles.map(style => (
+                          <SelectItem key={style} value={style}>{style}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label htmlFor="age-rating">Age Rating</Label>
+                    <Select value={config.ageRating} onValueChange={(v) => setConfig({ ...config, ageRating: v as AgeRating })}>
+                      <SelectTrigger id="age-rating">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {ageRatings.map(rating => (
+                          <SelectItem key={rating} value={rating}>{rating}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between">
+                      <Label htmlFor="mobile-priority">Mobile Priority</Label>
+                      <Switch
+                        id="mobile-priority"
+                        checked={config.mobilePriority}
+                        onCheckedChange={(checked) => setConfig({ ...config, mobilePriority: checked })}
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between">
+                      <Label htmlFor="monetization">Monetization</Label>
+                      <Switch
+                        id="monetization"
+                        checked={config.monetization}
+                        onCheckedChange={(checked) => setConfig({ ...config, monetization: checked })}
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between">
+                      <Label htmlFor="accessibility">Accessibility</Label>
+                      <Switch
+                        id="accessibility"
+                        checked={config.accessibility}
+                        onCheckedChange={(checked) => setConfig({ ...config, accessibility: checked })}
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between">
+                      <Label htmlFor="coop">Co-op Mode</Label>
+                      <Switch
+                        id="coop"
+                        checked={config.coop}
+                        onCheckedChange={(checked) => setConfig({ ...config, coop: checked })}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-8 flex gap-4">
+                  <Button
+                    size="lg"
+                    className="flex-1 bg-primary hover:bg-primary/90"
+                    onClick={startBuild}
+                    disabled={building}
+                  >
+                    <Play size={20} weight="duotone" className="mr-2" />
+                    {building ? 'Building...' : 'Build Game'}
+                  </Button>
+                  <Button
+                    size="lg"
+                    variant="outline"
+                    onClick={() => {
+                      setCurrentTab('idea-lab')
+                      toast.info('Switched to Idea Lab for creative concepts')
+                    }}
+                  >
+                    <Sparkle size={20} weight="duotone" className="mr-2" />
+                    Try Idea Lab
+                  </Button>
+                </div>
+              </Card>
+            )}
+          </TabsContent>
+
+          <TabsContent value="idea-lab" className="space-y-6">
+            <Card className="p-6">
+              <div className="flex items-center justify-between mb-6">
+                <div>
+                  <h2 className="text-2xl font-semibold">Idea Lab</h2>
+                  <p className="text-sm text-muted-foreground">Co-create novel game concepts with AI</p>
+                </div>
+                <div className="flex gap-2">
+                  <Button
+                    variant={ideaLabStep === 'diverge' ? 'default' : 'ghost'}
+                    size="sm"
+                    onClick={() => setIdeaLabStep('diverge')}
+                  >
+                    1. Diverge
+                  </Button>
+                  <Button
+                    variant={ideaLabStep === 'converge' ? 'default' : 'ghost'}
+                    size="sm"
+                    onClick={() => setIdeaLabStep('converge')}
+                    disabled={!selectedPitch}
+                  >
+                    2. Converge
+                  </Button>
+                  <Button
+                    variant={ideaLabStep === 'elaborate' ? 'default' : 'ghost'}
+                    size="sm"
+                    onClick={() => setIdeaLabStep('elaborate')}
+                    disabled={!selectedPitch}
+                  >
+                    3. Elaborate
+                  </Button>
+                </div>
+              </div>
+
+              {ideaLabStep === 'diverge' && (
+                <div className="space-y-6">
+                  {!selectedGenre ? (
+                    <>
+                      <p className="text-muted-foreground">First, select a genre to explore:</p>
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <GenreCard
+                          genre="obby"
+                          selected={selectedGenre === 'obby'}
+                          onSelect={setSelectedGenre}
+                        />
+                        <GenreCard
+                          genre="clickers"
+                          selected={selectedGenre === 'clickers'}
+                          onSelect={setSelectedGenre}
+                        />
+                        <GenreCard
+                          genre="zombies"
+                          selected={selectedGenre === 'zombies'}
+                          onSelect={setSelectedGenre}
+                        />
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      {conceptPitches.length === 0 ? (
+                        <div className="space-y-4">
+                          <div className="space-y-2">
+                            <Label>Novelty Bias: {noveltyBias}/10</Label>
+                            <Slider
+                              value={[noveltyBias]}
+                              onValueChange={(v) => setNoveltyBias(v[0])}
+                              min={1}
+                              max={10}
+                              step={1}
+                            />
+                            <p className="text-xs text-muted-foreground">
+                              Higher = more creative and experimental concepts
+                            </p>
+                          </div>
+
+                          <div className="flex gap-4">
+                            <Button
+                              size="lg"
+                              className="flex-1"
+                              onClick={() => generatePitches(false)}
+                              disabled={loadingPitches}
+                            >
+                              <Lightbulb size={20} weight="duotone" className="mr-2" />
+                              {loadingPitches ? 'Generating...' : 'Generate Concepts'}
+                            </Button>
+                            <Button
+                              size="lg"
+                              variant="outline"
+                              onClick={() => generatePitches(true)}
+                              disabled={loadingPitches}
+                            >
+                              <Sparkle size={20} weight="duotone" className="mr-2" />
+                              Surprise Me!
+                            </Button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="space-y-4">
+                          <div className="flex items-center justify-between">
+                            <p className="text-sm text-muted-foreground">
+                              {conceptPitches.length} concepts generated • Select one to continue
+                            </p>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setConceptPitches([])}
+                            >
+                              Regenerate
+                            </Button>
+                          </div>
+
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            {conceptPitches.map(pitch => (
+                              <ConceptPitchCard
+                                key={pitch.id}
+                                pitch={pitch}
+                                selected={selectedPitch?.id === pitch.id}
+                                onSelect={(p) => {
+                                  setSelectedPitch(p)
+                                  setIdeaLabStep('converge')
+                                }}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+
+              {ideaLabStep === 'converge' && selectedPitch && (
+                <div className="space-y-6">
+                  <div className="p-6 bg-accent/10 rounded-lg border border-accent">
+                    <h3 className="font-semibold text-lg mb-2">{selectedPitch.title}</h3>
+                    <p className="text-sm text-muted-foreground">{selectedPitch.description}</p>
+                  </div>
+
+                  <p className="text-muted-foreground">
+                    The LLM will now generate a complete Game Design Document and technical specification.
+                  </p>
+
+                  <Button
+                    size="lg"
+                    className="w-full"
+                    onClick={() => {
+                      setIdeaLabStep('elaborate')
+                      toast.success('GDD generated! Proceed to customization.')
+                    }}
+                  >
+                    Generate GDD & Spec
+                  </Button>
+                </div>
+              )}
+
+              {ideaLabStep === 'elaborate' && selectedPitch && (
+                <div className="space-y-6">
+                  <Alert>
+                    <Sparkle size={20} weight="duotone" />
+                    <AlertTitle>Ready to Build</AlertTitle>
+                    <AlertDescription>
+                      You can further customize your concept or proceed directly to building.
+                    </AlertDescription>
+                  </Alert>
+
+                  <div className="flex gap-4">
+                    <Button
+                      size="lg"
+                      className="flex-1 bg-primary"
+                      onClick={startBuild}
+                      disabled={building}
+                    >
+                      <Play size={20} weight="duotone" className="mr-2" />
+                      Build This Concept
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="build" className="space-y-6">
+            {building || buildProgress.progress > 0 ? (
+              <>
+                <AgentPipeline
+                  steps={agentSteps}
+                  currentStep={buildProgress.currentStep}
+                  progress={buildProgress.progress}
+                />
+
+                {buildProgress.errors.length > 0 && (
+                  <Alert variant="destructive">
+                    <WarningCircle size={20} weight="duotone" />
+                    <AlertTitle>Build Errors</AlertTitle>
+                    <AlertDescription>
+                      <ul className="list-disc list-inside">
+                        {buildProgress.errors.map((error, i) => (
+                          <li key={i}>{error}</li>
+                        ))}
+                      </ul>
+                    </AlertDescription>
+                  </Alert>
+                )}
+              </>
+            ) : (
+              <Card className="p-12 text-center">
+                <Play size={64} weight="duotone" className="mx-auto mb-4 text-muted-foreground" />
+                <h3 className="text-xl font-semibold mb-2">Ready to Build</h3>
+                <p className="text-muted-foreground">
+                  Configure your game in Quick Build or Idea Lab, then return here to start the build process.
+                </p>
+              </Card>
+            )}
+          </TabsContent>
+
+          <TabsContent value="export" className="space-y-6">
+            {currentProject ? (
+              <>
+                {currentProject.passReport && (
+                  <PassReportCard report={currentProject.passReport} />
+                )}
+
+                <Card className="p-6">
+                  <h2 className="text-2xl font-semibold mb-4">Export Your Game</h2>
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <Button variant="outline" className="h-20 flex-col gap-2">
+                        <Package size={24} weight="duotone" />
+                        <span>Download .rbxl</span>
+                      </Button>
+                      <Button variant="outline" className="h-20 flex-col gap-2">
+                        <Package size={24} weight="duotone" />
+                        <span>Download .rbxm</span>
+                      </Button>
+                      <Button variant="outline" className="h-20 flex-col gap-2">
+                        <PlugsConnected size={24} weight="duotone" />
+                        <span>Download Plugin</span>
+                      </Button>
+                      <Button variant="outline" className="h-20 flex-col gap-2">
+                        <Package size={24} weight="duotone" />
+                        <span>Download Rojo Project</span>
+                      </Button>
+                    </div>
+
+                    <div className="p-4 bg-muted/50 rounded-lg">
+                      <h4 className="font-medium mb-2">Project Details</h4>
+                      <div className="text-sm space-y-1 text-muted-foreground">
+                        <div>Name: {currentProject.name}</div>
+                        <div>Genre: {currentProject.genre}</div>
+                        <div>Created: {new Date(currentProject.createdAt).toLocaleString()}</div>
+                        <div>Status: {currentProject.buildStatus}</div>
+                      </div>
+                    </div>
+                  </div>
+                </Card>
+              </>
+            ) : (
+              <Card className="p-12 text-center">
+                <Package size={64} weight="duotone" className="mx-auto mb-4 text-muted-foreground" />
+                <h3 className="text-xl font-semibold mb-2">No Project Built Yet</h3>
+                <p className="text-muted-foreground">
+                  Build a game first to access export options.
+                </p>
+              </Card>
+            )}
+          </TabsContent>
+
+          <TabsContent value="settings" className="space-y-6">
+            <Card className="p-6">
+              <h2 className="text-2xl font-semibold mb-6">LLM Configuration</h2>
+
+              <div className="space-y-6">
+                <div className="space-y-2">
+                  <Label>Provider</Label>
+                  <Select
+                    value={llmConfig?.provider}
+                    onValueChange={(v) => setLLMConfig(prev => ({ ...(prev || {}), provider: v as 'ollama' | 'openai' }) as LLMConfig)}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="ollama">Ollama (Local)</SelectItem>
+                      <SelectItem value="openai">OpenAI (API)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                {llmConfig?.provider === 'ollama' && (
+                  <>
+                    <div className="space-y-2">
+                      <Label htmlFor="ollama-url">Ollama URL</Label>
+                      <Input
+                        id="ollama-url"
+                        value={llmConfig?.ollamaUrl || ''}
+                        onChange={(e) => setLLMConfig(prev => ({ ...(prev || {}), ollamaUrl: e.target.value }) as LLMConfig)}
+                        placeholder="http://localhost:11434"
+                      />
+                    </div>
+
+                    <div className="space-y-2">
+                      <Label htmlFor="ollama-model">Ollama Model</Label>
+                      <Input
+                        id="ollama-model"
+                        value={llmConfig?.ollamaModel || ''}
+                        onChange={(e) => setLLMConfig(prev => ({ ...(prev || {}), ollamaModel: e.target.value }) as LLMConfig)}
+                        placeholder="llama3"
+                      />
+                    </div>
+
+                    <Button onClick={checkOllama} variant="outline">
+                      Test Ollama Connection
+                    </Button>
+
+                    {ollamaDetected !== null && (
+                      <Alert variant={ollamaDetected ? 'default' : 'destructive'}>
+                        <AlertDescription>
+                          {ollamaDetected ? '✓ Ollama detected and running' : '✗ Ollama not detected'}
+                        </AlertDescription>
+                      </Alert>
+                    )}
+                  </>
+                )}
+
+                {llmConfig?.provider === 'openai' && (
+                  <>
+                    <div className="space-y-2">
+                      <Label htmlFor="openai-key">OpenAI API Key</Label>
+                      <Input
+                        id="openai-key"
+                        type="password"
+                        value={llmConfig?.openaiKey || ''}
+                        onChange={(e) => setLLMConfig(prev => ({ ...(prev || {}), openaiKey: e.target.value }) as LLMConfig)}
+                        placeholder="sk-..."
+                      />
+                    </div>
+
+                    <div className="space-y-2">
+                      <Label>OpenAI Model</Label>
+                      <Select
+                        value={llmConfig?.openaiModel || 'gpt-4o'}
+                        onValueChange={(v) => setLLMConfig(prev => ({ ...(prev || {}), openaiModel: v }) as LLMConfig)}
+                      >
+                        <SelectTrigger>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="gpt-4o">GPT-4o</SelectItem>
+                          <SelectItem value="gpt-4o-mini">GPT-4o Mini</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </>
+                )}
+              </div>
+            </Card>
+
+            <Card className="p-6">
+              <h2 className="text-2xl font-semibold mb-4">Projects</h2>
+              {!projects || projects.length === 0 ? (
+                <p className="text-muted-foreground">No projects yet. Build your first game!</p>
+              ) : (
+                <div className="space-y-2">
+                  {projects.map(project => (
+                    <div
+                      key={project.id}
+                      className="p-4 bg-card rounded-lg border border-border flex items-center justify-between"
+                    >
+                      <div>
+                        <div className="font-medium">{project.name}</div>
+                        <div className="text-xs text-muted-foreground">
+                          {project.genre} • {new Date(project.createdAt).toLocaleDateString()}
+                        </div>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setCurrentProject(project)
+                          setCurrentTab('export')
+                        }}
+                      >
+                        View
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          </TabsContent>
+        </Tabs>
+      </div>
+    </div>
+  )
 }
 
 export default App

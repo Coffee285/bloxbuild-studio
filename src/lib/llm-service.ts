@@ -1,0 +1,289 @@
+/// <reference path="../vite-end.d.ts" />
+import type { LLMConfig, ConceptPitch, GameSpec, PassReport } from '@/types'
+
+export class LLMService {
+  private config: LLMConfig
+
+  constructor(config: LLMConfig) {
+    this.config = config
+  }
+
+  async generateConceptPitches(genre: string, surpriseMe: boolean = false): Promise<ConceptPitch[]> {
+    const prompt = window.spark.llmPrompt`You are a creative game designer specializing in Roblox games.
+
+Generate 10 innovative concept pitches for a ${genre} game.
+
+${surpriseMe ? 'Be highly creative and propose unexpected mechanics and themes.' : 'Balance novelty with proven gameplay patterns.'}
+
+For each concept, provide:
+- title: Catchy name
+- description: 2-3 sentence overview
+- mechanicTwist: Unique gameplay mechanic
+- styleDNA: Visual and audio aesthetic
+- progressionMotif: How players advance
+- noveltyScore: 0-10 (how unique)
+- feasibilityScore: 0-10 (how buildable)
+- approachabilityScore: 0-10 (how easy to learn)
+- rationale: Why this concept works
+
+Return as JSON with a "pitches" array containing these concept objects.`
+
+    const response = await this.callLLM(prompt, true)
+    const data = JSON.parse(response)
+    
+    return data.pitches.map((p: any, idx: number) => ({
+      id: `pitch-${Date.now()}-${idx}`,
+      ...p
+    }))
+  }
+
+  async generateGDD(spec: GameSpec): Promise<{ gdd: string; jsonSpec: any }> {
+    const config = spec.config
+    
+    const prompt = window.spark.llmPrompt`You are an expert game designer and technical architect for Roblox games.
+
+Create a comprehensive Game Design Document (GDD) and technical specification for a ${spec.genre} game with the following parameters:
+
+Genre: ${spec.genre}
+Theme: ${config.theme}
+Difficulty: ${config.difficulty}
+Session Length: ${config.sessionLength}
+Mobile Priority: ${config.mobilePriority}
+Co-op: ${config.coop}
+Age Rating: ${config.ageRating}
+Visual Style: ${config.visualStyle}
+
+The GDD should include:
+1. Core Loop (1 paragraph)
+2. Systems Overview (bullet list)
+3. Progression Design
+4. Economy/Rewards
+5. Difficulty Curve
+6. Accessibility Features
+7. Technical Architecture
+
+Also create a detailed JSON specification with:
+- entities (all game objects)
+- systems (all game systems)
+- uiMap (all UI screens)
+- economyCurves (formulas and values)
+- difficultyTargets (TTK, pace, ramp)
+- contentSafety (flags and filters)
+
+Return as JSON with "gdd" (markdown string) and "jsonSpec" (object) properties.`
+
+    const response = await this.callLLM(prompt, true)
+    return JSON.parse(response)
+  }
+
+  async generateLuauCode(spec: GameSpec): Promise<{ modules: Record<string, string>; rojoConfig: any }> {
+    const { jsonSpec } = spec
+    
+    const prompt = window.spark.llmPrompt`You are an expert Roblox/Luau developer.
+
+Generate complete, production-ready Luau code for a ${spec.genre} game based on this specification:
+
+${JSON.stringify(jsonSpec, null, 2)}
+
+CRITICAL REQUIREMENTS:
+- No loadstring, no arbitrary HTTP calls
+- Use RemoteEvents/RemoteFunctions correctly (client→server, server→client)
+- Place scripts in correct locations:
+  * ServerScriptService for server logic
+  * ReplicatedStorage for shared modules
+  * StarterGui for UI and LocalScripts
+  * StarterPlayer.StarterPlayerScripts for player scripts
+- Follow Roblox security best practices
+- Type all functions and use strict types
+- Add proper error handling
+- Optimize for mobile if mobilePriority is true
+
+Generate modules for:
+1. Core game loop (server)
+2. Data management (server)
+3. UI controller (client)
+4. Input handler (client)
+5. Shared utilities (replicated)
+6. Remote definitions (replicated)
+
+Return as JSON with:
+- "modules" object where keys are module paths like "ServerScriptService/GameController" and values are Luau code strings
+- "rojoConfig" object for Rojo project structure`
+
+    const response = await this.callLLM(prompt, true)
+    return JSON.parse(response)
+  }
+
+  async verifyGeneration(spec: GameSpec, code: any): Promise<PassReport> {
+    const rubrics = this.getGenreRubrics(spec.genre)
+    
+    const prompt = window.spark.llmPrompt`You are a QA engineer for Roblox games.
+
+Verify this generated game against quality rubrics:
+
+Genre: ${spec.genre}
+Rubrics: ${JSON.stringify(rubrics, null, 2)}
+
+Code modules: ${JSON.stringify(Object.keys(code.modules), null, 2)}
+
+Check for:
+1. All required systems present
+2. Correct service placement
+3. No security vulnerabilities (loadstring, arbitrary HTTP)
+4. RemoteEvent/RemoteFunction pairs correct
+5. Genre-specific requirements met
+6. Mobile optimization (if required)
+7. Accessibility features (if required)
+8. Age-appropriate content
+
+Return JSON with:
+- "passed" boolean
+- "checks" array with {name, passed, details} objects`
+
+    const response = await this.callLLM(prompt, true)
+    const result = JSON.parse(response)
+    
+    return {
+      ...result,
+      genre: spec.genre,
+      timestamp: Date.now()
+    }
+  }
+
+  async suggestFixes(passReport: PassReport, code: any): Promise<Record<string, string>> {
+    const failedChecks = passReport.checks.filter(c => !c.passed)
+    
+    const prompt = window.spark.llmPrompt`You are a Roblox game developer fixing issues.
+
+Failed checks:
+${JSON.stringify(failedChecks, null, 2)}
+
+Current code modules:
+${JSON.stringify(code.modules, null, 2)}
+
+Generate fixes for the failed checks. Return JSON with "fixes" object where keys are module paths and values are corrected Luau code.`
+
+    const response = await this.callLLM(prompt, true)
+    const result = JSON.parse(response)
+    return result.fixes
+  }
+
+  async applyCustomChanges(request: string, currentSpec: GameSpec, currentCode: any): Promise<{ spec?: GameSpec; code?: any }> {
+    const prompt = window.spark.llmPrompt`You are a Roblox game developer applying changes.
+
+User request: "${request}"
+
+Current spec:
+${JSON.stringify(currentSpec, null, 2)}
+
+Current code modules:
+${JSON.stringify(Object.keys(currentCode.modules), null, 2)}
+
+Analyze the request and determine what needs to change.
+
+Return JSON with:
+- "specChanges" (if spec needs update)
+- "codeChanges" object with module paths and new code (only include changed modules)
+- "summary" string explaining what was changed`
+
+    const response = await this.callLLM(prompt, true)
+    const result = JSON.parse(response)
+    
+    const updates: any = {}
+    
+    if (result.specChanges) {
+      updates.spec = { ...currentSpec, ...result.specChanges }
+    }
+    
+    if (result.codeChanges) {
+      updates.code = {
+        ...currentCode,
+        modules: {
+          ...currentCode.modules,
+          ...result.codeChanges
+        }
+      }
+    }
+    
+    return updates
+  }
+
+  private getGenreRubrics(genre: string): any {
+    const rubrics: Record<string, any> = {
+      obby: {
+        required: ['spawn/respawn', 'checkpoints', 'moving platforms', 'kill bricks'],
+        checks: ['telegraph clarity', 'checkpoint spacing', 'first win ≤ 5 min', 'mobile input windows', 'color contrast'],
+        performance: { maxParts: 10000 }
+      },
+      clickers: {
+        required: ['click handler', 'generators', 'upgrades', 'prestige/rebirth', 'offline earnings'],
+        checks: ['monotonic curves', 'no soft-locks', 'prestige resets cleanly', 'first upgrade < 60s', 'ROI tooltips'],
+        performance: { maxScripts: 20 }
+      },
+      zombies: {
+        required: ['wave manager', 'spawn zones', 'pathfinding', 'enemy archetypes', 'damage system', 'shop', 'weapons'],
+        checks: ['pathfinding ≥99%', 'TTK in range', 'shop pricing', 'wave pacing', 'no exploit-prone remotes'],
+        performance: { maxEnemies: 50, maxWeapons: 10 }
+      }
+    }
+    
+    return rubrics[genre] || rubrics.obby
+  }
+
+  private async callLLM(prompt: string, jsonMode: boolean = false): Promise<string> {
+    if (this.config.provider === 'ollama') {
+      return this.callOllama(prompt, jsonMode)
+    } else {
+      return this.callOpenAI(prompt, jsonMode)
+    }
+  }
+
+  private async callOllama(prompt: string, jsonMode: boolean): Promise<string> {
+    try {
+      const response = await fetch(`${this.config.ollamaUrl}/api/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: this.config.ollamaModel,
+          prompt,
+          format: jsonMode ? 'json' : undefined,
+          stream: false
+        })
+      })
+
+      if (!response.ok) {
+        throw new Error(`Ollama error: ${response.statusText}`)
+      }
+
+      const data = await response.json()
+      return data.response
+    } catch (error) {
+      throw new Error(`Ollama unavailable: ${error}`)
+    }
+  }
+
+  private async callOpenAI(prompt: string, jsonMode: boolean): Promise<string> {
+    return window.spark.llm(prompt, this.config.openaiModel as any, jsonMode)
+  }
+
+  async detectOllama(): Promise<boolean> {
+    try {
+      const response = await fetch(`${this.config.ollamaUrl}/api/tags`, {
+        method: 'GET'
+      })
+      return response.ok
+    } catch {
+      return false
+    }
+  }
+
+  async getOllamaModels(): Promise<string[]> {
+    try {
+      const response = await fetch(`${this.config.ollamaUrl}/api/tags`)
+      const data = await response.json()
+      return data.models?.map((m: any) => m.name) || []
+    } catch {
+      return []
+    }
+  }
+}
