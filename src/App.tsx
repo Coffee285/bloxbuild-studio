@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { useKV } from '@github/spark/hooks'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
@@ -10,7 +10,9 @@ import { Switch } from '@/components/ui/switch'
 import { Slider } from '@/components/ui/slider'
 import { Textarea } from '@/components/ui/textarea'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Lightning, Lightbulb, Play, Package, PlugsConnected, Sparkle, WarningCircle } from '@phosphor-icons/react'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { Toaster } from '@/components/ui/sonner'
+import { Lightning, Lightbulb, Play, Package, PlugsConnected, Sparkle, WarningCircle, Info } from '@phosphor-icons/react'
 import { toast } from 'sonner'
 import { GenreCard } from '@/components/GenreCard'
 import { AgentPipeline } from '@/components/AgentPipeline'
@@ -37,12 +39,13 @@ function App() {
   const [llmConfig, setLLMConfig] = useKV<LLMConfig>('bloxbuild-llm-config', {
     provider: 'ollama',
     ollamaUrl: 'http://localhost:11434',
-    ollamaModel: 'llama3',
+    ollamaModel: 'llama3.2',
     openaiModel: 'gpt-4o'
   })
 
   const [currentTab, setCurrentTab] = useState('quick-build')
   const [selectedGenre, setSelectedGenre] = useState<Genre | null>(null)
+  const [customTheme, setCustomTheme] = useState('')
   const [config, setConfig] = useState<Partial<QuickBuildConfig>>({
     theme: 'neon',
     difficulty: 'medium',
@@ -60,6 +63,7 @@ function App() {
   const [selectedPitch, setSelectedPitch] = useState<ConceptPitch | null>(null)
   const [noveltyBias, setNoveltyBias] = useState(5)
   const [loadingPitches, setLoadingPitches] = useState(false)
+  const [userGameIdea, setUserGameIdea] = useState('')
 
   const [building, setBuilding] = useState(false)
   const [buildProgress, setBuildProgress] = useState<BuildProgress>({
@@ -74,6 +78,7 @@ function App() {
 
   const [currentProject, setCurrentProject] = useState<Project | null>(null)
   const [ollamaDetected, setOllamaDetected] = useState<boolean | null>(null)
+  const [availableModels, setAvailableModels] = useState<string[]>([])
 
   const themes: Theme[] = ['neon', 'nature', 'space', 'candy', 'medieval', 'cyberpunk', 'ocean', 'desert']
   const difficulties: Difficulty[] = ['very-easy', 'easy', 'medium', 'hard', 'extreme']
@@ -81,27 +86,66 @@ function App() {
   const visualStyles: VisualStyle[] = ['minimal', 'stylized', 'realistic', 'cartoon', 'retro']
   const ageRatings: AgeRating[] = ['all-ages', 'everyone-10', 'teen']
 
+  const tooltips = {
+    theme: 'The visual and aesthetic direction of your game world',
+    difficulty: 'How challenging the game is for players',
+    sessionLength: 'Average time players spend per session',
+    mobilePriority: 'Optimize controls and performance for mobile devices',
+    monetization: 'Include in-game purchases and game passes',
+    accessibility: 'Add features for players with disabilities (colorblind mode, larger UI, etc.)',
+    coop: 'Enable cooperative multiplayer gameplay',
+    ageRating: 'Target age group for content appropriateness',
+    visualStyle: 'Minimal: Clean, simple shapes. Stylized: Artistic, exaggerated. Realistic: Lifelike. Cartoon: Animated, fun. Retro: Nostalgic, pixel-art inspired.',
+    noveltyBias: 'Higher values generate more creative and experimental game concepts',
+    userIdea: 'Describe the type of game you want - mechanics, themes, or specific features you have in mind'
+  }
+
+  useEffect(() => {
+    if (llmConfig?.provider === 'ollama') {
+      checkOllama()
+    }
+  }, [])
+
   const checkOllama = async () => {
     if (!llmConfig) return
     const service = new LLMService(llmConfig)
     const detected = await service.detectOllama()
     setOllamaDetected(detected)
-    if (!detected) {
+    
+    if (detected) {
+      const models = await service.getOllamaModels()
+      setAvailableModels(models)
+      toast.success(`Ollama connected! Found ${models.length} models.`)
+    } else {
       toast.error('Ollama not detected. Please install Ollama or switch to OpenAI.')
     }
   }
 
   const generatePitches = async (surpriseMe: boolean = false) => {
-    if (!selectedGenre || !llmConfig) return
+    if (!selectedGenre || !llmConfig) {
+      toast.error('Please select a genre and configure LLM settings')
+      return
+    }
+
+    if (llmConfig.provider === 'ollama' && !ollamaDetected) {
+      toast.error('Ollama not connected. Please check your settings.')
+      return
+    }
 
     setLoadingPitches(true)
     try {
       const service = new LLMService(llmConfig)
-      const pitches = await service.generateConceptPitches(selectedGenre, surpriseMe)
+      const pitches = await service.generateConceptPitches(
+        selectedGenre, 
+        surpriseMe, 
+        noveltyBias,
+        userGameIdea
+      )
       setConceptPitches(pitches)
       toast.success(`Generated ${pitches.length} concept pitches!`)
     } catch (error) {
       toast.error('Failed to generate pitches: ' + (error as Error).message)
+      console.error(error)
     } finally {
       setLoadingPitches(false)
     }
@@ -110,6 +154,11 @@ function App() {
   const startBuild = async () => {
     if (!selectedGenre || !llmConfig) {
       toast.error('Please select a genre first')
+      return
+    }
+
+    if (llmConfig.provider === 'ollama' && !ollamaDetected) {
+      toast.error('Ollama not connected. Please check your settings.')
       return
     }
 
@@ -127,16 +176,21 @@ function App() {
     try {
       const service = new LLMService(llmConfig)
 
+      const finalConfig = {
+        ...config,
+        theme: customTheme || config.theme,
+        genre: selectedGenre
+      } as QuickBuildConfig
+
       const gameSpec: any = {
         genre: selectedGenre,
-        config: {
-          ...config,
-          genre: selectedGenre
-        }
+        config: finalConfig
       }
 
       setBuildProgress(prev => ({ ...prev, progress: 25 }))
-      const { gdd, jsonSpec } = await service.generateGDD(gameSpec)
+      
+      toast.info('Generating Game Design Document...')
+      const { gdd, jsonSpec } = await service.generateGDD(gameSpec, customTheme || undefined)
       gameSpec.gdd = gdd
       gameSpec.jsonSpec = jsonSpec
 
@@ -150,6 +204,7 @@ function App() {
         errors: []
       })
 
+      toast.info('Generating Luau code...')
       const code = await service.generateLuauCode(gameSpec)
 
       setBuildProgress({
@@ -162,9 +217,11 @@ function App() {
         errors: []
       })
 
+      toast.info('Verifying generated code...')
       let passReport = await service.verifyGeneration(gameSpec, code)
 
       if (!passReport.passed) {
+        toast.warning('Verification failed, applying fixes...')
         const fixes = await service.suggestFixes(passReport, code)
         Object.assign(code.modules, fixes)
         passReport = await service.verifyGeneration(gameSpec, code)
@@ -180,6 +237,7 @@ function App() {
         errors: []
       })
 
+      toast.info('Packaging game files...')
       await new Promise(resolve => setTimeout(resolve, 1500))
 
       const project: Project = {
@@ -215,11 +273,14 @@ function App() {
       toast.success('Build completed successfully!')
       setCurrentTab('export')
     } catch (error) {
+      const errorMessage = (error as Error).message
       setBuildProgress(prev => ({
         ...prev,
-        errors: [...prev.errors, (error as Error).message]
+        [prev.currentStep]: 'error',
+        errors: [...prev.errors, errorMessage]
       }))
-      toast.error('Build failed: ' + (error as Error).message)
+      toast.error('Build failed: ' + errorMessage)
+      console.error('Build error:', error)
     } finally {
       setBuilding(false)
     }
@@ -233,14 +294,29 @@ function App() {
   ]
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
-      <div className="container mx-auto p-6 max-w-7xl">
+    <>
+      <Toaster />
+      <div className="min-h-screen bg-background text-foreground">
+        <div className="container mx-auto p-6 max-w-7xl">
         <header className="mb-8">
           <h1 className="text-4xl font-bold mb-2 tracking-tight">BloxBuild Studio</h1>
           <p className="text-muted-foreground text-lg">
             LLM-powered Roblox game builder • No code required
           </p>
         </header>
+
+        {llmConfig?.provider === 'ollama' && ollamaDetected === false && (
+          <Alert variant="destructive" className="mb-6">
+            <WarningCircle size={20} weight="duotone" />
+            <AlertTitle>LLM Not Connected</AlertTitle>
+            <AlertDescription className="flex items-center justify-between">
+              <span>Ollama is not running. Please start Ollama or configure OpenAI in Settings.</span>
+              <Button variant="outline" size="sm" onClick={() => setCurrentTab('settings')}>
+                Go to Settings
+              </Button>
+            </AlertDescription>
+          </Alert>
+        )}
 
         <Tabs value={currentTab} onValueChange={setCurrentTab} className="space-y-6">
           <TabsList className="grid grid-cols-5 w-full max-w-2xl">
@@ -293,7 +369,19 @@ function App() {
                 <h2 className="text-2xl font-semibold mb-6">Configuration</h2>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                   <div className="space-y-2">
-                    <Label htmlFor="theme">Theme</Label>
+                    <div className="flex items-center gap-2">
+                      <Label htmlFor="theme">Theme</Label>
+                      <TooltipProvider>
+                        <Tooltip>
+                          <TooltipTrigger>
+                            <Info size={16} className="text-muted-foreground" />
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            <p className="max-w-xs">{tooltips.theme}</p>
+                          </TooltipContent>
+                        </Tooltip>
+                      </TooltipProvider>
+                    </div>
                     <Select value={config.theme} onValueChange={(v) => setConfig({ ...config, theme: v as Theme })}>
                       <SelectTrigger id="theme">
                         <SelectValue />
@@ -304,10 +392,28 @@ function App() {
                         ))}
                       </SelectContent>
                     </Select>
+                    <Input
+                      placeholder="Or enter custom theme..."
+                      value={customTheme}
+                      onChange={(e) => setCustomTheme(e.target.value)}
+                      className="text-sm"
+                    />
                   </div>
 
                   <div className="space-y-2">
-                    <Label htmlFor="difficulty">Difficulty</Label>
+                    <div className="flex items-center gap-2">
+                      <Label htmlFor="difficulty">Difficulty</Label>
+                      <TooltipProvider>
+                        <Tooltip>
+                          <TooltipTrigger>
+                            <Info size={16} className="text-muted-foreground" />
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            <p className="max-w-xs">{tooltips.difficulty}</p>
+                          </TooltipContent>
+                        </Tooltip>
+                      </TooltipProvider>
+                    </div>
                     <Select value={config.difficulty} onValueChange={(v) => setConfig({ ...config, difficulty: v as Difficulty })}>
                       <SelectTrigger id="difficulty">
                         <SelectValue />
@@ -321,7 +427,19 @@ function App() {
                   </div>
 
                   <div className="space-y-2">
-                    <Label htmlFor="session-length">Session Length</Label>
+                    <div className="flex items-center gap-2">
+                      <Label htmlFor="session-length">Session Length</Label>
+                      <TooltipProvider>
+                        <Tooltip>
+                          <TooltipTrigger>
+                            <Info size={16} className="text-muted-foreground" />
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            <p className="max-w-xs">{tooltips.sessionLength}</p>
+                          </TooltipContent>
+                        </Tooltip>
+                      </TooltipProvider>
+                    </div>
                     <Select value={config.sessionLength} onValueChange={(v) => setConfig({ ...config, sessionLength: v as SessionLength })}>
                       <SelectTrigger id="session-length">
                         <SelectValue />
@@ -335,7 +453,19 @@ function App() {
                   </div>
 
                   <div className="space-y-2">
-                    <Label htmlFor="visual-style">Visual Style</Label>
+                    <div className="flex items-center gap-2">
+                      <Label htmlFor="visual-style">Visual Style</Label>
+                      <TooltipProvider>
+                        <Tooltip>
+                          <TooltipTrigger>
+                            <Info size={16} className="text-muted-foreground" />
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            <p className="max-w-xs">{tooltips.visualStyle}</p>
+                          </TooltipContent>
+                        </Tooltip>
+                      </TooltipProvider>
+                    </div>
                     <Select value={config.visualStyle} onValueChange={(v) => setConfig({ ...config, visualStyle: v as VisualStyle })}>
                       <SelectTrigger id="visual-style">
                         <SelectValue />
@@ -349,7 +479,19 @@ function App() {
                   </div>
 
                   <div className="space-y-2">
-                    <Label htmlFor="age-rating">Age Rating</Label>
+                    <div className="flex items-center gap-2">
+                      <Label htmlFor="age-rating">Age Rating</Label>
+                      <TooltipProvider>
+                        <Tooltip>
+                          <TooltipTrigger>
+                            <Info size={16} className="text-muted-foreground" />
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            <p className="max-w-xs">{tooltips.ageRating}</p>
+                          </TooltipContent>
+                        </Tooltip>
+                      </TooltipProvider>
+                    </div>
                     <Select value={config.ageRating} onValueChange={(v) => setConfig({ ...config, ageRating: v as AgeRating })}>
                       <SelectTrigger id="age-rating">
                         <SelectValue />
@@ -364,7 +506,19 @@ function App() {
 
                   <div className="space-y-4">
                     <div className="flex items-center justify-between">
-                      <Label htmlFor="mobile-priority">Mobile Priority</Label>
+                      <div className="flex items-center gap-2">
+                        <Label htmlFor="mobile-priority">Mobile Priority</Label>
+                        <TooltipProvider>
+                          <Tooltip>
+                            <TooltipTrigger>
+                              <Info size={14} className="text-muted-foreground" />
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              <p className="max-w-xs">{tooltips.mobilePriority}</p>
+                            </TooltipContent>
+                          </Tooltip>
+                        </TooltipProvider>
+                      </div>
                       <Switch
                         id="mobile-priority"
                         checked={config.mobilePriority}
@@ -373,7 +527,19 @@ function App() {
                     </div>
 
                     <div className="flex items-center justify-between">
-                      <Label htmlFor="monetization">Monetization</Label>
+                      <div className="flex items-center gap-2">
+                        <Label htmlFor="monetization">Monetization</Label>
+                        <TooltipProvider>
+                          <Tooltip>
+                            <TooltipTrigger>
+                              <Info size={14} className="text-muted-foreground" />
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              <p className="max-w-xs">{tooltips.monetization}</p>
+                            </TooltipContent>
+                          </Tooltip>
+                        </TooltipProvider>
+                      </div>
                       <Switch
                         id="monetization"
                         checked={config.monetization}
@@ -382,7 +548,19 @@ function App() {
                     </div>
 
                     <div className="flex items-center justify-between">
-                      <Label htmlFor="accessibility">Accessibility</Label>
+                      <div className="flex items-center gap-2">
+                        <Label htmlFor="accessibility">Accessibility</Label>
+                        <TooltipProvider>
+                          <Tooltip>
+                            <TooltipTrigger>
+                              <Info size={14} className="text-muted-foreground" />
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              <p className="max-w-xs">{tooltips.accessibility}</p>
+                            </TooltipContent>
+                          </Tooltip>
+                        </TooltipProvider>
+                      </div>
                       <Switch
                         id="accessibility"
                         checked={config.accessibility}
@@ -391,7 +569,19 @@ function App() {
                     </div>
 
                     <div className="flex items-center justify-between">
-                      <Label htmlFor="coop">Co-op Mode</Label>
+                      <div className="flex items-center gap-2">
+                        <Label htmlFor="coop">Co-op Mode</Label>
+                        <TooltipProvider>
+                          <Tooltip>
+                            <TooltipTrigger>
+                              <Info size={14} className="text-muted-foreground" />
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              <p className="max-w-xs">{tooltips.coop}</p>
+                            </TooltipContent>
+                          </Tooltip>
+                        </TooltipProvider>
+                      </div>
                       <Switch
                         id="coop"
                         checked={config.coop}
@@ -489,7 +679,42 @@ function App() {
                       {conceptPitches.length === 0 ? (
                         <div className="space-y-4">
                           <div className="space-y-2">
-                            <Label>Novelty Bias: {noveltyBias}/10</Label>
+                            <div className="flex items-center gap-2">
+                              <Label htmlFor="user-game-idea">Describe Your Game Idea (Optional)</Label>
+                              <TooltipProvider>
+                                <Tooltip>
+                                  <TooltipTrigger>
+                                    <Info size={16} className="text-muted-foreground" />
+                                  </TooltipTrigger>
+                                  <TooltipContent>
+                                    <p className="max-w-xs">{tooltips.userIdea}</p>
+                                  </TooltipContent>
+                                </Tooltip>
+                              </TooltipProvider>
+                            </div>
+                            <Textarea
+                              id="user-game-idea"
+                              placeholder="e.g., 'I want a medieval obby with magic portals and time-travel mechanics' or 'A zombie survival game set underwater with submarines'"
+                              value={userGameIdea}
+                              onChange={(e) => setUserGameIdea(e.target.value)}
+                              className="min-h-[100px]"
+                            />
+                          </div>
+
+                          <div className="space-y-2">
+                            <div className="flex items-center gap-2">
+                              <Label>Novelty Bias: {noveltyBias}/10</Label>
+                              <TooltipProvider>
+                                <Tooltip>
+                                  <TooltipTrigger>
+                                    <Info size={16} className="text-muted-foreground" />
+                                  </TooltipTrigger>
+                                  <TooltipContent>
+                                    <p className="max-w-xs">{tooltips.noveltyBias}</p>
+                                  </TooltipContent>
+                                </Tooltip>
+                              </TooltipProvider>
+                            </div>
                             <Slider
                               value={[noveltyBias]}
                               onValueChange={(v) => setNoveltyBias(v[0])}
@@ -498,16 +723,28 @@ function App() {
                               step={1}
                             />
                             <p className="text-xs text-muted-foreground">
-                              Higher = more creative and experimental concepts
+                              {noveltyBias >= 7 && 'High creativity - experimental and unique mechanics'}
+                              {noveltyBias >= 4 && noveltyBias < 7 && 'Balanced - creative but proven concepts'}
+                              {noveltyBias < 4 && 'Familiar - focus on accessible, tried-and-true gameplay'}
                             </p>
                           </div>
+
+                          {llmConfig?.provider === 'ollama' && !ollamaDetected && (
+                            <Alert variant="destructive">
+                              <WarningCircle size={20} weight="duotone" />
+                              <AlertTitle>Ollama Not Connected</AlertTitle>
+                              <AlertDescription>
+                                Please configure Ollama in Settings or switch to OpenAI.
+                              </AlertDescription>
+                            </Alert>
+                          )}
 
                           <div className="flex gap-4">
                             <Button
                               size="lg"
                               className="flex-1"
                               onClick={() => generatePitches(false)}
-                              disabled={loadingPitches}
+                              disabled={loadingPitches || (llmConfig?.provider === 'ollama' && !ollamaDetected)}
                             >
                               <Lightbulb size={20} weight="duotone" className="mr-2" />
                               {loadingPitches ? 'Generating...' : 'Generate Concepts'}
@@ -516,7 +753,7 @@ function App() {
                               size="lg"
                               variant="outline"
                               onClick={() => generatePitches(true)}
-                              disabled={loadingPitches}
+                              disabled={loadingPitches || (llmConfig?.provider === 'ollama' && !ollamaDetected)}
                             >
                               <Sparkle size={20} weight="duotone" className="mr-2" />
                               Surprise Me!
@@ -729,12 +966,31 @@ function App() {
 
                     <div className="space-y-2">
                       <Label htmlFor="ollama-model">Ollama Model</Label>
-                      <Input
-                        id="ollama-model"
-                        value={llmConfig?.ollamaModel || ''}
-                        onChange={(e) => setLLMConfig(prev => ({ ...(prev || {}), ollamaModel: e.target.value }) as LLMConfig)}
-                        placeholder="llama3"
-                      />
+                      {availableModels.length > 0 ? (
+                        <Select
+                          value={llmConfig?.ollamaModel || ''}
+                          onValueChange={(v) => setLLMConfig(prev => ({ ...(prev || {}), ollamaModel: v }) as LLMConfig)}
+                        >
+                          <SelectTrigger id="ollama-model">
+                            <SelectValue placeholder="Select a model" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {availableModels.map(model => (
+                              <SelectItem key={model} value={model}>{model}</SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      ) : (
+                        <Input
+                          id="ollama-model"
+                          value={llmConfig?.ollamaModel || ''}
+                          onChange={(e) => setLLMConfig(prev => ({ ...(prev || {}), ollamaModel: e.target.value }) as LLMConfig)}
+                          placeholder="llama3.2"
+                        />
+                      )}
+                      <p className="text-xs text-muted-foreground">
+                        Recommended: llama3.2, llama3.1, mistral, qwen2.5
+                      </p>
                     </div>
 
                     <Button onClick={checkOllama} variant="outline">
@@ -820,6 +1076,7 @@ function App() {
         </Tabs>
       </div>
     </div>
+    </>
   )
 }
 

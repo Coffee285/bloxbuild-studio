@@ -8,12 +8,29 @@ export class LLMService {
     this.config = config
   }
 
-  async generateConceptPitches(genre: string, surpriseMe: boolean = false): Promise<ConceptPitch[]> {
-    const prompt = window.spark.llmPrompt`You are a creative game designer specializing in Roblox games.
+  async generateConceptPitches(
+    genre: string, 
+    surpriseMe: boolean = false,
+    noveltyBias: number = 5,
+    userIdea: string = ''
+  ): Promise<ConceptPitch[]> {
+    const userIdeaSection = userIdea 
+      ? `\n\nUser's specific requirements: "${userIdea}"\nIncorporate these requirements into the concepts.` 
+      : ''
+    
+    const noveltyGuidance = noveltyBias >= 7 
+      ? 'Focus on highly novel, experimental, and unconventional mechanics.' 
+      : noveltyBias >= 4 
+        ? 'Balance creativity with familiar gameplay patterns.' 
+        : 'Focus on proven, accessible gameplay with minor twists.'
+
+    const promptText = `You are a creative game designer specializing in Roblox games.
 
 Generate 10 innovative concept pitches for a ${genre} game.
 
 ${surpriseMe ? 'Be highly creative and propose unexpected mechanics and themes.' : 'Balance novelty with proven gameplay patterns.'}
+
+Novelty guidance (bias: ${noveltyBias}/10): ${noveltyGuidance}${userIdeaSection}
 
 For each concept, provide:
 - title: Catchy name
@@ -28,7 +45,7 @@ For each concept, provide:
 
 Return as JSON with a "pitches" array containing these concept objects.`
 
-    const response = await this.callLLM(prompt, true)
+    const response = await this.callLLM(promptText, true)
     const data = JSON.parse(response)
     
     return data.pitches.map((p: any, idx: number) => ({
@@ -37,15 +54,16 @@ Return as JSON with a "pitches" array containing these concept objects.`
     }))
   }
 
-  async generateGDD(spec: GameSpec): Promise<{ gdd: string; jsonSpec: any }> {
+  async generateGDD(spec: GameSpec, customTheme?: string): Promise<{ gdd: string; jsonSpec: any }> {
     const config = spec.config
+    const themeToUse = customTheme || config.theme
     
-    const prompt = window.spark.llmPrompt`You are an expert game designer and technical architect for Roblox games.
+    const promptText = `You are an expert game designer and technical architect for Roblox games.
 
 Create a comprehensive Game Design Document (GDD) and technical specification for a ${spec.genre} game with the following parameters:
 
 Genre: ${spec.genre}
-Theme: ${config.theme}
+Theme: ${themeToUse}${customTheme ? ' (custom theme requested by user)' : ''}
 Difficulty: ${config.difficulty}
 Session Length: ${config.sessionLength}
 Mobile Priority: ${config.mobilePriority}
@@ -72,14 +90,14 @@ Also create a detailed JSON specification with:
 
 Return as JSON with "gdd" (markdown string) and "jsonSpec" (object) properties.`
 
-    const response = await this.callLLM(prompt, true)
+    const response = await this.callLLM(promptText, true)
     return JSON.parse(response)
   }
 
   async generateLuauCode(spec: GameSpec): Promise<{ modules: Record<string, string>; rojoConfig: any }> {
     const { jsonSpec } = spec
     
-    const prompt = window.spark.llmPrompt`You are an expert Roblox/Luau developer.
+    const promptText = `You are an expert Roblox/Luau developer.
 
 Generate complete, production-ready Luau code for a ${spec.genre} game based on this specification:
 
@@ -110,14 +128,14 @@ Return as JSON with:
 - "modules" object where keys are module paths like "ServerScriptService/GameController" and values are Luau code strings
 - "rojoConfig" object for Rojo project structure`
 
-    const response = await this.callLLM(prompt, true)
+    const response = await this.callLLM(promptText, true)
     return JSON.parse(response)
   }
 
   async verifyGeneration(spec: GameSpec, code: any): Promise<PassReport> {
     const rubrics = this.getGenreRubrics(spec.genre)
     
-    const prompt = window.spark.llmPrompt`You are a QA engineer for Roblox games.
+    const promptText = `You are a QA engineer for Roblox games.
 
 Verify this generated game against quality rubrics:
 
@@ -140,7 +158,7 @@ Return JSON with:
 - "passed" boolean
 - "checks" array with {name, passed, details} objects`
 
-    const response = await this.callLLM(prompt, true)
+    const response = await this.callLLM(promptText, true)
     const result = JSON.parse(response)
     
     return {
@@ -153,7 +171,7 @@ Return JSON with:
   async suggestFixes(passReport: PassReport, code: any): Promise<Record<string, string>> {
     const failedChecks = passReport.checks.filter(c => !c.passed)
     
-    const prompt = window.spark.llmPrompt`You are a Roblox game developer fixing issues.
+    const promptText = `You are a Roblox game developer fixing issues.
 
 Failed checks:
 ${JSON.stringify(failedChecks, null, 2)}
@@ -163,13 +181,13 @@ ${JSON.stringify(code.modules, null, 2)}
 
 Generate fixes for the failed checks. Return JSON with "fixes" object where keys are module paths and values are corrected Luau code.`
 
-    const response = await this.callLLM(prompt, true)
+    const response = await this.callLLM(promptText, true)
     const result = JSON.parse(response)
     return result.fixes
   }
 
   async applyCustomChanges(request: string, currentSpec: GameSpec, currentCode: any): Promise<{ spec?: GameSpec; code?: any }> {
-    const prompt = window.spark.llmPrompt`You are a Roblox game developer applying changes.
+    const promptText = `You are a Roblox game developer applying changes.
 
 User request: "${request}"
 
@@ -186,7 +204,7 @@ Return JSON with:
 - "codeChanges" object with module paths and new code (only include changed modules)
 - "summary" string explaining what was changed`
 
-    const response = await this.callLLM(prompt, true)
+    const response = await this.callLLM(promptText, true)
     const result = JSON.parse(response)
     
     const updates: any = {}
